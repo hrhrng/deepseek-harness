@@ -11,7 +11,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   DEFAULT_PROFILE_BUNDLES,
@@ -23,9 +23,70 @@ import {
   writeProfileManifest,
   type ProfileManifest,
 } from '@deepseek-ai/dsh-app-boot'
+import * as yaml from 'js-yaml'
 import { INSTALL_ANCHOR } from './profile-boot.ts'
 
 const NAME = 'dsh'
+const HOST_PEER = '@deepseek-ai/dsh'
+
+/**
+ * Mark the dsh application as an external platform peer for profile packages.
+ * Profiles deliberately install only out-of-tree plugins; their active dsh
+ * host is the process running this command and lives outside the pnpm graph.
+ * @param profileDir - profile workspace whose package graph pnpm manages.
+ * @returns a nonzero pnpm exit code when the workspace update fails.
+ */
+function ensureHostPeerRule(profileDir: string): number | undefined {
+  const workspacePath = join(profileDir, 'pnpm-workspace.yaml')
+  const parsed = yaml.load(readFileSync(workspacePath, 'utf8'))
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new TypeError(workspacePath + ': expected a YAML mapping')
+  }
+  const workspace = parsed as Record<string, unknown>
+  const configuredRules = workspace.peerDependencyRules
+  if (configuredRules !== undefined
+    && (typeof configuredRules !== 'object' || configuredRules === null || Array.isArray(configuredRules))) {
+    throw new TypeError(workspacePath + ': peerDependencyRules must be a mapping')
+  }
+  const rules = (configuredRules ?? {}) as Record<string, unknown>
+  const configuredIgnoreMissing = rules.ignoreMissing
+  if (configuredIgnoreMissing !== undefined
+    && (!Array.isArray(configuredIgnoreMissing)
+      || configuredIgnoreMissing.some(value => typeof value !== 'string'))) {
+    throw new TypeError(workspacePath + ': peerDependencyRules.ignoreMissing must be a string list')
+  }
+  const ignoreMissing = (configuredIgnoreMissing ?? []) as string[]
+  if (ignoreMissing.includes(HOST_PEER)) return
+  const peerDependencyRules = {
+    ...rules,
+    ignoreMissing: [...ignoreMissing, HOST_PEER],
+  }
+  const result = spawnSync('pnpm', [
+    'config',
+    'set',
+    'peerDependencyRules',
+    JSON.stringify(peerDependencyRules),
+    '--json',
+    '--location=project',
+  ], {
+    cwd: profileDir,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  })
+  if (result.error !== undefined) {
+    const code = (result.error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      process.stderr.write(`${NAME}: pnpm not found on PATH — install pnpm to manage profile plugins\n`)
+      return 127
+    }
+    throw result.error
+  }
+  const exitCode = result.status ?? 1
+  if (exitCode !== 0) {
+    process.stderr.write(`${NAME}: failed to configure the dsh host peer in ${workspacePath}\n`)
+    return exitCode
+  }
+}
 
 /**
  * Whether a resolved dependency exports a profile patch, i.e. is a bundle.
@@ -123,6 +184,8 @@ export function runPlugin(profile: string, args: readonly string[]): number {
     initProfile(dir, PROFILE_TEMPLATES[profile] ?? DEFAULT_PROFILE_BUNDLES)
     process.stderr.write(`${NAME}: initialized profile ${profile} at ${dir}\n`)
   }
+  const configurationExitCode = ensureHostPeerRule(dir)
+  if (configurationExitCode !== undefined) return configurationExitCode
   const before = readProfileManifest(NAME, dir)
   // Windows resolves pnpm through its .cmd shim, which spawn() refuses
   // without a shell since the CVE-2024-27980 hardening.

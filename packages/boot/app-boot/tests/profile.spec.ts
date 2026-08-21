@@ -63,7 +63,9 @@ describe('initProfile', () => {
     const manifest = readProfileManifest('t', dir)
     expect(manifest.dsh?.profile?.bundles).toEqual(['@deepseek-ai/dsh-base'])
     expect(readFileSync(join(dir, PROFILE_PATCH_FILENAME), 'utf8')).toContain('[]')
-    expect(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8')).toContain('nodeLinker: hoisted')
+    const pnpmWorkspace = readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8')
+    expect(pnpmWorkspace).toContain('nodeLinker: hoisted')
+    expect(pnpmWorkspace).toContain("- '@deepseek-ai/dsh'")
     // Re-init keeps user edits.
     writeFileSync(join(dir, PROFILE_PATCH_FILENAME), '- id: x\n  config: {}\n')
     initProfile(dir, ['other'])

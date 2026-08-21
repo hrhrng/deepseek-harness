@@ -671,6 +671,80 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, 90_000)
 
+  it('recognizes the active dsh host for a packed plugin dependency peer', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-plugin-host-peer-'))
+    const bundle = mkdtempSync(join(tmpdir(), 'dsh-plugin-host-peer-bundle-'))
+    const runtime = mkdtempSync(join(tmpdir(), 'dsh-plugin-host-peer-runtime-'))
+    try {
+      const profileDir = join(home, 'profiles', 'host-peer')
+      mkdirSync(profileDir, { recursive: true })
+      writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+        name: 'dsh-profile-host-peer',
+        private: true,
+        dependencies: {},
+        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+      }))
+      writeFileSync(join(profileDir, 'cordis.patch.yml'), '[]\n')
+      writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), [
+        'packages:',
+        '  - .',
+        'nodeLinker: hoisted',
+        'autoInstallPeers: false',
+        '# preserve profile-owned pnpm comments during host-peer migration',
+        'peerDependencyRules:',
+        '  ignoreMissing:',
+        '    - existing-platform-peer',
+        '',
+      ].join('\n'))
+      writeFileSync(join(runtime, 'package.json'), JSON.stringify({
+        name: 'host-peer-runtime',
+        version: '1.0.0',
+        peerDependencies: { '@deepseek-ai/dsh': '*' },
+      }))
+      const packedRuntime = await execa('npm', ['pack', '--ignore-scripts', '--pack-destination', home], {
+        cwd: runtime,
+      })
+      const runtimeTarball = join(home, packedRuntime.stdout.trim().split(/\r?\n/).at(-1)!)
+      writeFileSync(join(bundle, 'package.json'), JSON.stringify({
+        name: 'host-peer-bundle',
+        version: '1.0.0',
+        dependencies: { 'host-peer-runtime': `file:${runtimeTarball}` },
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }))
+      writeFileSync(join(bundle, 'cordis.patch.yml'), '[]\n')
+      const packedBundle = await execa('npm', ['pack', '--ignore-scripts', '--pack-destination', home], {
+        cwd: bundle,
+      })
+      const bundleTarball = join(home, packedBundle.stdout.trim().split(/\r?\n/).at(-1)!)
+      const result = await execa(process.execPath, [
+        dshBin,
+        'plugin',
+        '--profile',
+        'host-peer',
+        'add',
+        `file:${bundleTarball}`,
+      ], {
+        input: '',
+        timeout: 60_000,
+        killSignal: 'SIGKILL',
+        reject: false,
+        env: { DSH_HOME: home },
+      })
+      expect(result.exitCode).toBe(0)
+      expect(`${result.stdout}\n${result.stderr}`).not.toMatch(
+        /missing peer @deepseek-ai\/dsh|Issues with peer dependencies/,
+      )
+      const workspace = readFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'utf8')
+      expect(workspace).toContain('existing-platform-peer')
+      expect(workspace).toContain('@deepseek-ai/dsh')
+      expect(workspace).toContain('# preserve profile-owned pnpm comments during host-peer migration')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+      rmSync(bundle, { recursive: true, force: true })
+      rmSync(runtime, { recursive: true, force: true })
+    }
+  }, 90_000)
+
   it('activates a dependency that gained dsh.bundle in a later update', async () => {
     // Reconcile runs against the INSTALLED state on every successful pnpm
     // run, so `update` (not only `add`) activates a package whose newer

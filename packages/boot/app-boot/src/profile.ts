@@ -140,6 +140,10 @@ const PROFILE_PNPM_WORKSPACE = `packages:
 
 nodeLinker: hoisted
 autoInstallPeers: false
+
+peerDependencyRules:
+  ignoreMissing:
+    - '@deepseek-ai/dsh'
 `
 
 /**
